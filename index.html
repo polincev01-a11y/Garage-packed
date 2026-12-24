@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Карманный гараж</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="top">
+    <div class="pill"><span>Баланс</span><b id="bal">$0</b></div>
+    <div class="pill"><span>Энергия</span><b id="en">50/50</b></div>
+    <div class="pill"><span>До +1</span><b id="tm">MAX</b></div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-t="case">Кейс</button>
+    <button class="tab" data-t="garage">Гараж</button>
+    <button class="tab" data-t="chances">Шансы</button>
+    <button class="tab" data-t="account">Аккаунт</button>
+  </div>
+
+  <div id="case" class="box">
+    <div class="track" id="track"></div>
+    <div id="stage"></div>
+    <button class="btn" id="spinBtn">Крутить кейс (1⚡ или $500)</button>
+    <button class="btn sec" id="faucetBtn">Тест-бонус +$1 000</button>
+  </div>
+
+  <div id="garage" class="box hidden"><div class="list" id="garageList"></div></div>
+  <div id="chances" class="box hidden"><div class="list" id="chancesList"></div></div>
+
+  <div id="account" class="box hidden">
+    <div class="row" style="margin-bottom:10px">
+      <div>
+        <b id="accName">Гонщик</b>
+        <div class="muted" id="accId">ID: local</div>
+        <div class="muted" id="accStats">Архив: 0 / 24 · Крутков: 0</div>
+      </div>
+      <div id="accBadge" class="muted">Тачка не закреплена</div>
+    </div>
+    <div style="font-weight:700;font-size:13px;margin:8px 0">Архив (выбитые авто)</div>
+    <div class="list" id="archiveList"></div>
+
+    <div style="font-weight:700;font-size:13px;margin:14px 0 6px">Вечный аккаунт (код переноса)</div>
+    <div class="muted">Сохрани код в «Избранное» в ТГ — так прогресс не потеряется при смене телефона.</div>
+    <textarea id="saveBox" placeholder="Здесь появится код сохранения..."></textarea>
+    <div style="display:flex;gap:8px;margin-top:6px">
+      <button class="btn sec" style="margin:0" id="exportBtn">Экспорт кода</button>
+      <button class="btn" style="margin:0" id="importBtn">Загрузить код</button>
+    </div>
+  </div>
+
+<script type="module">
+  import { CARS, RARITIES, carSVG } from './cars.js';
+  import { MAX_EN, SPIN_COST, getTgUser, loadState, saveState, syncEnergy, pickCar, exportSave, importSave } from './engine.js';
+  import { createRevealController } from './reveal.js';
+
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+
+  let st = loadState();
+  const user = getTgUser();
+  const reveal = createRevealController(document.getElementById('stage'), () => {});
+
+  function renderTrack(highlightCar) {
+    const t = document.getElementById('track');
+    const items = Array.from({ length: 6 }, pickCar);
+    if (highlightCar) items[3] = highlightCar;
+    t.innerHTML = items.map(c => `<div class="slot" style="border-color:${RARITIES[c.rarity].color}55">${c.name}</div>`).join('');
+  }
+
+  function renderUI(rem = 0) {
+    document.getElementById('bal').textContent = '$' + st.bal.toLocaleString('ru-RU');
+    document.getElementById('en').textContent = `${st.en}/${MAX_EN}`;
+    document.getElementById('tm').textContent = st.en >= MAX_EN ? 'MAX' : `${rem}с`;
+
+    // Гараж
+    const gList = document.getElementById('garageList');
+    const entries = Object.entries(st.garage);
+    gList.innerHTML = entries.length ? entries.map(([id, cnt]) => {
+      const c = CARS.find(x => x.id === id);
+      const sellVal = Math.round(c.price * 0.6);
+      return `<div class="row">
+        <div><b>${c.name}</b> <span class="muted">x${cnt}</span><div class="muted">${c.hp} л.с. · ${RARITIES[c.rarity].label}</div></div>
+        <button class="btn mini" data-sell="${id}">+$${sellVal}</button>
+      </div>`;
+    }).join('') : '<div class="muted">Гараж пуст — крути кейс.</div>';
+
+    gList.querySelectorAll('[data-sell]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.sell;
+        const c = CARS.find(x => x.id === id);
+        st.garage[id] -= 1;
+        if (st.garage[id] <= 0) delete st.garage[id];
+        st.bal += Math.round(c.price * 0.6);
+        saveState(st); renderUI();
+      };
+    });
+
+    // Шансы
+    document.getElementById('chancesList').innerHTML = CARS.map(c =>
+      `<div class="row"><div><b style="color:${RARITIES[c.rarity].color}">${c.name}</b><div class="muted">${c.hp} л.с. · $${c.price.toLocaleString('ru-RU')}</div></div><b>${c.chance}%</b></div>`
+    ).join('');
+
+    // Аккаунт и Архив
+    document.getElementById('accName').textContent = user.first_name + (user.username ? ` (@${user.username})` : '');
+    document.getElementById('accId').textContent = `ID: ${user.id}`;
+    document.getElementById('accStats').textContent = `Архив: ${st.archive.length} / ${CARS.length} · Крутков: ${st.totalSpins}`;
+    const feat = CARS.find(c => c.id === st.featuredCarId);
+    document.getElementById('accBadge').innerHTML = feat ? `<div style="width:84px;height:34px">${carSVG(feat)}</div><div class="muted" style="text-align:center">${feat.name.split(' ')[0]}</div>` : 'Не закреплена';
+
+    const aList = document.getElementById('archiveList');
+    aList.innerHTML = st.archive.length ? st.archive.map(id => {
+      const c = CARS.find(x => x.id === id);
+      const isPin = st.featuredCarId === id;
+      return `<div class="row"><div><b>${c.name}</b><div class="muted">${c.hp} л.с. · ${RARITIES[c.rarity].label}</div></div><button class="btn mini ${isPin?'':'sec'}" data-pin="${id}">${isPin?'Закреплена':'В профиль'}</button></div>`;
+    }).join('') : '<div class="muted">Архив пока пуст.</div>';
+
+    aList.querySelectorAll('[data-pin]').forEach(btn => {
+      btn.onclick = () => { st.featuredCarId = btn.dataset.pin; saveState(st); renderUI(); };
+    });
+  }
+
+  document.getElementById('spinBtn').onclick = () => {
+    syncEnergy(st);
+    if (st.en > 0) {
+      if (st.en === MAX_EN) st.lastTick = Date.now();
+      st.en -= 1;
+    } else if (st.bal >= SPIN_COST) {
+      st.bal -= SPIN_COST;
+    } else {
+      alert('Нет энергии и не хватает $500');
+      return;
+    }
+    const win = pickCar();
+    st.totalSpins += 1;
+    st.garage[win.id] = (st.garage[win.id] || 0) + 1;
+    if (!st.archive.includes(win.id)) st.archive.push(win.id);
+    saveState(st);
+    renderTrack(win);
+    reveal.startSpin(win);
+    renderUI();
+  };
+
+  document.getElementById('faucetBtn').onclick = () => { st.bal += 1000; saveState(st); renderUI(); };
+  document.getElementById('exportBtn').onclick = () => { document.getElementById('saveBox').value = exportSave(st); };
+  document.getElementById('importBtn').onclick = () => {
+    const loaded = importSave(document.getElementById('saveBox').value);
+    if (loaded) { st = loaded; saveState(st); renderUI(); alert('Прогресс загружен!'); }
+    else alert('Неверный код сохранения');
+  };
+
+  document.querySelectorAll('.tab[data-t]').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.tab[data-t]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      ['case','garage','chances','account'].forEach(id => document.getElementById(id).classList.toggle('hidden', id !== btn.dataset.t));
+    };
+  });
+
+  renderTrack();
+  reveal.reset();
+  renderUI();
+  setInterval(() => { const rem = syncEnergy(st); saveState(st); renderUI(rem); }, 1000);
+</script>
+</body>
+</html>
